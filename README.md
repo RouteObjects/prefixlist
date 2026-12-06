@@ -95,4 +95,7 @@ byte for byte, and checks exact announcement membership independently for
 both address families. It does **not** load, commit, or evaluate configuration
 on a Junos device. Sibling checkouts are unnecessary for normal builds and tests.
 
+To exercise the same cases using only Swift library calls, run the separate
+[AS-LAB in-process parity consumer](IntegrationTests/ASLabPolicyParity/README.md).
+
 Apache License 2.0; see [LICENSE](LICENSE).
