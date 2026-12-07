@@ -74,6 +74,64 @@ struct PrefixListCommandTests {
                 == "ipv6 prefix-list CUSTOMERS permit 2001:db8::/48\n")
     }
 
+    @Test func rangeBatchCombinesOverlapsAfterReadingAllRecords() throws {
+        for (parent, child, length, keyword) in [
+            ("192.0.2.0/24", "192.0.2.0/25", 24, "ip"),
+            ("2001:db8::/120", "2001:db8::/121", 120, "ipv6"),
+        ] {
+            let inherited = "\(parent)^\(length + 2)-\(length + 3)"
+            let local = "\(child)^\(length + 4)"
+            let original = "\(inherited)\n\(local)\n"
+            let shuffled = "\(local)\r\n\(inherited)\n\(local)"  // duplicate, CRLF, and unterminated final line
+            let junos = "set policy-options route-filter-list CUSTOMERS "
+            let ios = "\(keyword) prefix-list CUSTOMERS permit "
+            for (vendor, expected) in [
+                (
+                    Vendor.junos,
+                    "\(junos)\(parent) prefix-length-range /\(length + 2)-/\(length + 3)\n"
+                        + "\(junos)\(child) prefix-length-range /\(length + 2)-/\(length + 4)\n"
+                ),
+                (
+                    .iosXE,
+                    "\(ios)\(parent) ge \(length + 2) le \(length + 3)\n"
+                        + "\(ios)\(child) ge \(length + 4) le \(length + 4)\n"
+                ),
+            ] {
+                #expect(try render([Data(original.utf8)], vendor: vendor, range: true) == expected)
+                #expect(try render(shuffled.utf8.map { Data([$0]) }, vendor: vendor, range: true) == expected)
+            }
+        }
+    }
+
+    @Test func disjointBandsAtOneBaseDoNotEmitAnUnqualifiedJunosRule() throws {
+        let batch = [Data("192.0.2.0/24^26\n192.0.2.0/25^28\n".utf8)]
+        #expect(throws: (any Error).self) { try render(batch, range: true) }
+        #expect(
+            try render(batch, vendor: .iosXE, range: true)
+                == "ip prefix-list CUSTOMERS permit 192.0.2.0/24 ge 26 le 26\n"
+                + "ip prefix-list CUSTOMERS permit 192.0.2.0/25 ge 28 le 28\n")
+    }
+
+    @Test func lateRangeInputErrorsReportTheOffendingLine() {
+        for (input, message) in [
+            ("192.0.2.0/24^+\n192.0.2.0/25^28\n192.0.2.7/32^-", "stdin line 3: no more-specific"),
+            ("2001:db8::/48^+\n2001:db8::/48^60-56", "stdin line 2: lower bound"),
+            ("192.0.2.0/24^+\n2001:db8::/48^+", "stdin line 2: mixed address families"),
+            ("2001:db8::/48^+\n192.0.2.0/24^+", "stdin line 2: mixed address families"),
+            ("192.0.2.0/24^+\n192.0.2.1/24^+", "stdin line 2: expected an aligned"),
+            ("192.0.2.0/24^+\n192.0.2.0/24", "stdin line 2: expected an aligned"),
+        ] {
+            for vendor in [Vendor.junos, .iosXE] {
+                do {
+                    _ = try render([Data(input.utf8)], vendor: vendor, range: true)
+                    Issue.record("Expected a validation error containing '\(message)'")
+                } catch {
+                    #expect(String(describing: error).contains(message))
+                }
+            }
+        }
+    }
+
     @Test func shorthandAndBoundedSelectorsProduceIdenticalBytes() throws {
         for (base, length, width) in [
             ("192.0.2.0/24", 24, 32), ("2001:db8::/48", 48, 128),
@@ -121,11 +179,11 @@ struct PrefixListCommandTests {
         "", "\n", "192.0.2.0/24", "192.0.2.0/24^", "192.0.2.0/24^25-27^28-30", "192.0.2.0/24^+^26",
         "192.0.2.0/24^++", "192.0.2.0/24^--", "192.0.2.0/24^+25", "192.0.2.0/24^025", "192.0.2.0/24^٢٦",
         "192.0.2.0/24^23", "192.0.2.0/24^33", "2001:db8::/48^129", "192.0.2.0/24^99999999999999999999",
-        "RS-CUSTOMERS^+", "2001:db8::1/48^-", "192.0.2.0/24^+\n192.0.2.0/24^-\n",
+        "RS-CUSTOMERS^+", "2001:db8::1/48^-",
         "192.0.2.0/24^25-", "192.0.2.0/24^-27", "192.0.2.0/24^27-25", "192.0.2.0/24^23-27", "192.0.2.0/24^25-33",
         "192.0.2.1/24^25-27", "192.0.2.0^25-27", "192.0.2.0/24^025-27", "192.0.2.0/24^+25-27",
         "192.0.2.0/24^25-27 ", "192.0.2.0/24^25-٢٧", "192.0.2.0/24^25-99999999999999999999",
-        "2001:db8::/48^64-129", "2001:db8::1/48^60-64", "192.0.2.0/24^25-27\n192.0.2.0/24^25-27\n",
+        "2001:db8::/48^64-129", "2001:db8::1/48^60-64",
         "192.0.2.0/24^25-27\n2001:db8::/48\n", "192.0.2.0/24^25-27\n\n",
     ])
     func invalidRangesNeverReturnConfiguration(_ input: String) {
@@ -166,13 +224,20 @@ struct PrefixListCommandTests {
         #expect(throws: (any Error).self) { try render([Data(repeating: 65, count: 65)]) }
         #expect(throws: (any Error).self) { try render([Data([255])]) }
 
+        let selector = Data("0.0.0.0/0^+\n".utf8)
+        #expect(try render([selector], range: true, bytes: selector.count, records: 1).contains("0.0.0.0/0"))
+        #expect(throws: (any Error).self) { try render([selector], range: true, bytes: selector.count - 1) }
+        #expect(throws: (any Error).self) { try render([selector, selector], range: true, records: 1) }
+
         enum ReadFailure: Error, Equatable { case interrupted }
-        var calls = 0
-        #expect(throws: ReadFailure.interrupted) {
-            try PrefixInput.render(name: .init("CUSTOMERS")) { _ in
-                calls += 1
-                if calls == 1 { return record }
-                throw ReadFailure.interrupted
+        for range in [false, true] {
+            var calls = 0
+            #expect(throws: ReadFailure.interrupted) {
+                try PrefixInput.render(name: .init("CUSTOMERS"), rpslRange: range) { _ in
+                    calls += 1
+                    if calls == 1 { return range ? selector : record }
+                    throw ReadFailure.interrupted
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
 # prefixlist
 
-Render exact route announcements or one concrete RPSL prefix selector as named
+Render exact route announcements or a set of concrete RPSL prefix selectors as named
 Junos or Cisco IOS XE configuration. The CLI reads stdin and writes configuration
 to stdout. The same renderers are available in the Swift library `PrefixListKit`.
 Neither component contacts a router.
@@ -33,10 +33,12 @@ list, or remove stale entries. Both vendors' commands are additive. The exact-se
 claim applies to the generated list, not to an existing device list after an
 unchecked merge. Review configuration and manage replacement separately.
 
-### Match announcements with one RPSL selector
+### Match announcements with RPSL selectors
 
-Use `--rpsl-range` with **one** aligned IPv4 or IPv6 prefix and one caret
-operator on stdin. Only announcements inside the base network can match:
+Use `--rpsl-range` with **one selector per line**, all IPv4 or all IPv6.
+An announcement matches if **any** selector contains that announcement.
+Input order and duplicates do not change the output. Each selector consists of
+an aligned base prefix and one caret operator:
 
 | Input | Matching announcements |
 | --- | --- |
@@ -65,8 +67,34 @@ uses a **route-filter-list**, not the exact-mode prefix-list; reference the
 correct object in the consuming policy. IOS XE uses `ipv6 prefix-list` for IPv6.
 No matching subnets are enumerated. Use unpadded decimal lengths between
 the base length and the family maximum, with the shorter bound first.
-Chained operators, symbolic set names, and multiple input records are not supported.
+Chained operators and symbolic set names are not supported.
 Use the default exact mode for bare CIDR entries.
+
+#### Overlapping selectors
+
+```sh
+printf '%s\n' '192.0.2.0/24^26-27' '192.0.2.0/25^28' |
+  prefixlist --vendor junos --name CUSTOMERS --rpsl-range
+# set policy-options route-filter-list CUSTOMERS 192.0.2.0/24 prefix-length-range /26-/27
+# set policy-options route-filter-list CUSTOMERS 192.0.2.0/25 prefix-length-range /26-/28
+```
+
+The /25 **adds** a permitted length without taking away the /26s and /27s
+already permitted by its parent. [IOS XE](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9500/software/release/16-11/command_reference/b_1611_9500_cr/ip_routing_commands.html)
+can express this union with permit entries. [Junos](https://www.juniper.net/documentation/us/en/software/junos/routing-policy/topics/concept/policy-configuring-route-lists-for-use-in-routing-policy-match-conditions.html)
+normally selects the longest matching base *before* testing the length.
+The renderer therefore carries inherited lengths into the child entry. No
+`walkup` setting, prefix aggregation, or policy attachment is required.
+
+**Junos limitation:** If the parent instead permits only /26 (`192.0.2.0/24^26`),
+the child must permit /26 **or** /28, never /27. IOS XE can render that union.
+For Junos, this tool rejects the entire configuration: two disjoint length
+bands at the same base in a named route-filter-list have not been verified on a
+device. It does not widen the range or silently omit either band.
+
+Selector input is limited to 8 MiB and 100,000 records. The default output
+budget is 85,325 generated entries (a tool limit, not a claim about device
+capacity). Errors, including an invalid later record, produce no partial output.
 
 See [RPSL prefix ranges (RFC 2622 §2)](https://www.rfc-editor.org/rfc/rfc2622.html#section-2),
 [Junos named route filters](https://www.juniper.net/documentation/us/en/software/junos/routing-policy/topics/example/configuring-route-filter-lists-example.html),
@@ -116,11 +144,14 @@ let list = try ExactPrefixList<V4>(name: name, prefixes: [
 let matches = list.matches(IPv4Network("192.0.2.0/24")!)  // false
 let text = JunosPrefixListRenderer.render(list)
 
-// swift-cidr validates the operator and preserves the base and both lengths.
+// A family-typed union of swift-cidr selectors; no subnet expansion.
 let base = IPv4Network("192.0.2.0/24")!
-if let selector = base ^ (25...27) {
-    let selected = selector.contains(IPv4Network("192.0.2.128/25")!)  // true
-    let ios = RPSLRangeRenderer.iosXE(name: name, selector: selector)
+let child = IPv4Network("192.0.2.0/25")!
+if let broader = base ^ (26...27), let narrower = child ^ 28 {
+    let ranges = try RPSLSelectorList(name: name, selectors: [broader, narrower])
+    let selected = ranges.matches(IPv4Network("192.0.2.16/28")!)  // true
+    let junos = try RPSLRangeRenderer.junos(ranges)
+    let ios = try RPSLRangeRenderer.iosXE(ranges)
 }
 ```
 
@@ -131,8 +162,9 @@ misaligned *text* before it becomes a network. `V6` works identically.
 ### Verification
 
 Run `swift test --force-resolved-versions` for the offline library and CLI
-tests. The range parity tests interpret each emitted statement independently and
-check IPv4 and IPv6 match decisions against explicit expectations. They are
+tests. The range parity tests evaluate the emitted Junos and IOS XE lists
+under their separate lookup rules, checking IPv4 and IPv6 announcements against
+the selector union and explicit expectations. They are
 offline tests of the supported syntax, not device qualification.
 With three built tools, run the optional real-pipe AS-LAB test:
 

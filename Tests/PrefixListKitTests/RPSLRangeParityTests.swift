@@ -147,9 +147,9 @@ struct RPSLRangeParityTests {
     }
 }
 
-// CHANGE: Decode the emitted configuration, not the input selector. These readers model only
-// this single-entry grammar, not device configuration, policy attachment or evaluation order.
-private struct RenderedRule<F: IPAddressFamily> {
+// CHANGE: Both parity suites decode actual configuration lines. The multi-selector tests
+// apply each vendor's lookup order separately; neither reader is a device simulator.
+struct RenderedRule<F: IPAddressFamily> {
     let base: IPNetwork<F>
     let low: Int
     let high: Int

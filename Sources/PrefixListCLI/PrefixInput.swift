@@ -17,6 +17,21 @@ import Foundation
 import PrefixListKit
 
 enum PrefixInput {
+    private struct FamilyInput<F: IPAddressFamily> {
+        var prefixes: [IPNetwork<F>] = []
+        var selectors: [NetworkPrefixRange<F>] = []
+
+        var isEmpty: Bool { prefixes.isEmpty && selectors.isEmpty }
+
+        mutating func append(_ text: String, range: Bool, line: Int) throws {
+            if range {
+                selectors.append(try parseSelector(text, line: line))
+            } else {
+                prefixes.append(try aligned(text, line: line))
+            }
+        }
+    }
+
     static func render(
         name: PrefixListName,
         vendor: Vendor = .junos,
@@ -25,9 +40,8 @@ enum PrefixInput {
         recordLimit: Int = 100_000,
         read: (Int) throws -> Data?
     ) throws -> String {
-        var ipv4: [IPv4Network] = []
-        var ipv6: [IPv6Network] = []
-        var rangeOutput: String?
+        var ipv4 = FamilyInput<V4>()
+        var ipv6 = FamilyInput<V6>()
         var bytes = 0
         var records = 0
         var line: [UInt8] = []
@@ -37,16 +51,12 @@ enum PrefixInput {
             guard records <= recordLimit else { throw ValidationError("stdin exceeds \(recordLimit) records.") }
             let text = String(decoding: line, as: UTF8.self)
             guard text.contains("/") else { throw ValidationError("stdin line \(records): expected a CIDR prefix.") }
-            if rpslRange {
-                // CHANGE: Keep exact snapshots and selectors separate; never treat the base as an exact entry.
-                guard records == 1 else { throw ValidationError("--rpsl-range accepts exactly one stdin record.") }
-                rangeOutput = try renderRange(text, name: name, vendor: vendor)
-            } else if text.contains(":") {
+            if text.contains(":") {
                 guard ipv4.isEmpty else { throw ValidationError("stdin line \(records): mixed address families.") }
-                ipv6.append(try aligned(text, line: records))
+                try ipv6.append(text, range: rpslRange, line: records)
             } else {
                 guard ipv6.isEmpty else { throw ValidationError("stdin line \(records): mixed address families.") }
-                ipv4.append(try aligned(text, line: records))
+                try ipv4.append(text, range: rpslRange, line: records)
             }
             line.removeAll(keepingCapacity: true)
         }
@@ -67,50 +77,48 @@ enum PrefixInput {
             }
         }
         if !line.isEmpty { try finishLine() }
-        if rpslRange {
-            guard let rangeOutput else {
-                throw ValidationError("--rpsl-range requires one concrete RPSL prefix selector on stdin.")
+        func output<F>(
+            _ input: FamilyInput<F>, iosExact: (ExactPrefixList<F>) -> String,
+            iosRanges: (RPSLSelectorList<F>) throws -> String
+        ) throws -> String {
+            if rpslRange {
+                guard !input.isEmpty else {
+                    throw ValidationError("--rpsl-range requires at least one concrete RPSL prefix selector on stdin.")
+                }
+                // CHANGE: Compile the complete union once. Rendering individual lines could shadow a
+                // broader Junos rule; a later parse or compiler error must not leak partial configuration.
+                let list = try RPSLSelectorList(name: name, selectors: input.selectors)
+                switch vendor {
+                case .junos: return try RPSLRangeRenderer.junos(list)
+                case .iosXE: return try iosRanges(list)
+                }
             }
-            return rangeOutput
+            let list = try ExactPrefixList(name: name, prefixes: input.prefixes)
+            switch vendor {
+            case .junos: return JunosPrefixListRenderer.render(list)
+            case .iosXE: return iosExact(list)
+            }
         }
-
-        func exact<F>(_ prefixes: [IPNetwork<F>]) throws -> ExactPrefixList<F> {
-            try ExactPrefixList(name: name, prefixes: prefixes)
+        if !ipv6.isEmpty {
+            return try output(ipv6, iosExact: IOSXEPrefixListRenderer.render) { try RPSLRangeRenderer.iosXE($0) }
         }
-        switch (vendor, ipv6.isEmpty) {
-        case (.junos, true): return JunosPrefixListRenderer.render(try exact(ipv4))
-        case (.junos, false): return JunosPrefixListRenderer.render(try exact(ipv6))
-        case (.iosXE, true): return IOSXEPrefixListRenderer.render(try exact(ipv4))
-        case (.iosXE, false): return IOSXEPrefixListRenderer.render(try exact(ipv6))
-        }
+        return try output(ipv4, iosExact: IOSXEPrefixListRenderer.render) { try RPSLRangeRenderer.iosXE($0) }
     }
 
-    private static func renderRange(_ text: String, name: PrefixListName, vendor: Vendor) throws -> String {
+    private static func parseSelector<F: IPAddressFamily>(_ text: String, line: Int) throws -> NetworkPrefixRange<F> {
         let parts = text.split(separator: "^", omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0].contains("/") else {
-            throw ValidationError("stdin line 1: expected an aligned CIDR followed by ^+, ^-, ^n, or ^n-m.")
+            throw ValidationError("stdin line \(line): expected an aligned CIDR followed by ^+, ^-, ^n, or ^n-m.")
         }
-        func range<F: IPAddressFamily>(_: F.Type) throws -> NetworkPrefixRange<F> {
-            let base: IPNetwork<F> = try aligned(String(parts[0]), line: 1)
-            return try selector(on: base, suffix: parts[1])
-        }
-        switch (vendor, parts[0].contains(":")) {
-        case (.junos, false): return RPSLRangeRenderer.junos(name: name, selector: try range(V4.self))
-        case (.junos, true): return RPSLRangeRenderer.junos(name: name, selector: try range(V6.self))
-        case (.iosXE, false): return RPSLRangeRenderer.iosXE(name: name, selector: try range(V4.self))
-        case (.iosXE, true): return RPSLRangeRenderer.iosXE(name: name, selector: try range(V6.self))
-        }
-    }
-
-    private static func selector<F: IPAddressFamily>(
-        on base: IPNetwork<F>, suffix: Substring
-    ) throws -> NetworkPrefixRange<F> {
+        let base: IPNetwork<F> = try aligned(String(parts[0]), line: line)
+        let suffix = parts[1]
         // CHANGE: Parse only the operator spelling here; swift-cidr defines which announcements it selects.
         switch suffix {
         case "+": return base^+
         case "-":
             guard let range = base^- else {
-                throw ValidationError("stdin line 1: no more-specific announcement exists below /\(base.prefixLength).")
+                throw ValidationError(
+                    "stdin line \(line): no more-specific announcement exists below /\(base.prefixLength).")
             }
             return range
         default: break
@@ -118,7 +126,8 @@ enum PrefixInput {
 
         func length(_ token: Substring) throws -> Int {
             guard let n = PrefixLength<F>(String(token)) else {
-                throw ValidationError("stdin line 1: expected an unpadded decimal prefix length in 0...\(F.bitWidth).")
+                throw ValidationError(
+                    "stdin line \(line): expected an unpadded decimal prefix length in 0...\(F.bitWidth).")
             }
             return n.intValue
         }
@@ -128,14 +137,14 @@ enum PrefixInput {
             let lower = try length(suffix[..<dash])
             let upper = try length(suffix.suffix(from: suffix.index(after: dash)))
             // CHANGE: Reject reversed bounds before constructing a Swift ClosedRange, which would trap.
-            guard lower <= upper else { throw ValidationError("stdin line 1: lower bound exceeds upper bound.") }
+            guard lower <= upper else { throw ValidationError("stdin line \(line): lower bound exceeds upper bound.") }
             range = base ^ (lower...upper)
         } else {
             range = base ^ (try length(suffix))
         }
         guard let range else {
             throw ValidationError(
-                "stdin line 1: selected length must not be shorter than the base /\(base.prefixLength).")
+                "stdin line \(line): selected length must not be shorter than the base /\(base.prefixLength).")
         }
         return range
     }

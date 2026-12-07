@@ -13,7 +13,7 @@
 
 import CIDR
 
-/// Defines one named selector. Does not enumerate subnets or attach a routing policy.
+/// Defines a single selector or a named permit-only union. Does not enumerate subnets or attach a routing policy.
 public enum RPSLRangeRenderer {
     /// Emits a Junos route-filter-list entry; a plain Junos prefix-list cannot carry bounds.
     public static func junos<F: IPAddressFamily>(name: PrefixListName, selector: NetworkPrefixRange<F>) -> String {
