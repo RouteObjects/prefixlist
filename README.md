@@ -1,9 +1,9 @@
 # prefixlist
 
-Render a **named Junos routing-policy prefix list** from exact route prefixes.
-The standalone Swift CLI reads stdin and writes configuration text to stdout.
-The public `PrefixListKit` library exposes the same exact membership and rendering
-without launching a subprocess. Neither component contacts a router.
+Render exact route announcements or one bounded RPSL prefix selector as named
+Junos or Cisco IOS XE configuration. The CLI reads stdin and writes configuration
+to stdout. The same renderers are available in the Swift library `PrefixListKit`.
+Neither component contacts a router.
 
 Build with Swift 6.2 or later. The CLI is intended for macOS and Linux;
 the package also exposes its reusable library to iOS 18+ projects.
@@ -29,9 +29,34 @@ not a packet-address filter, `orlonger` selector, or accept/reject policy.
 See [Juniper's routing-policy prefix-list documentation](https://www.juniper.net/documentation/us/en/software/junos/routing-policy/topics/concept/policy-configuring-prefix-lists-for-use-in-routing-policy-match-conditions.html).
 
 The output **defines entries only**; it does not attach a policy, replace a
-list, or remove stale entries. Junos `set` lines are additive. The exact-set
+list, or remove stale entries. Both vendors' commands are additive. The exact-set
 claim applies to the generated list, not to an existing device list after an
 unchecked merge. Review configuration and manage replacement separately.
+
+### One RPSL announcement-length range
+
+Use `--rpsl-range` with **one** aligned IPv4 or IPv6 base and two inclusive
+decimal bounds, `base^min-max`, on stdin. For example:
+
+```sh
+printf '%s\n' '192.0.2.0/24^25-27' | prefixlist --vendor junos --name CUSTOMERS --rpsl-range
+# set policy-options route-filter-list CUSTOMERS 192.0.2.0/24 prefix-length-range /25-/27
+
+printf '%s\n' '192.0.2.0/24^25-27' | prefixlist --vendor ios-xe --name CUSTOMERS --rpsl-range
+# ip prefix-list CUSTOMERS permit 192.0.2.0/24 ge 25 le 27
+```
+
+Both definitions select contained /25, /26 and /27 announcements. Neither
+selects the /24 itself, a contained /28, or an adjacent network's /26. Junos
+uses a **route-filter-list**, not the exact-mode prefix-list; reference the
+correct object in the consuming policy. IOS XE uses `ipv6 prefix-list` for IPv6.
+No matching subnets are enumerated. This mode does not accept multiple or mixed
+rules, `^+`, `^-`, `^n`, or symbolic set names.
+
+See [RPSL prefix ranges (RFC 2622 §2)](https://www.rfc-editor.org/rfc/rfc2622.html#section-2),
+[Junos named route filters](https://www.juniper.net/documentation/us/en/software/junos/routing-policy/topics/example/configuring-route-filter-lists-example.html),
+and the IOS XE [IPv4](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9200/software/release/26-x/command_reference/b_26x_9200_cr/ip_routing_commands.html)
+and [IPv6](https://www.cisco.com/c/en/us/td/docs/ios-xml/ios/ipv6/command/ipv6-xe-3se-3850-cr-book.pdf#page=108) command references.
 
 ### Use with the IRR tools
 
@@ -51,14 +76,16 @@ projects registry objects to bare prefixes; it is neither proof of live BGP
 announcements nor an authorization decision. No registry lookup is performed
 by `prefixlist`. Do not insert `cidrmerge` in this exact-announcement pipeline.
 
-Input is one aligned CIDR per line, all from one address family. LF and CRLF
+Default (exact) input is one aligned CIDR per line, all from one address family.
+Choose `--vendor junos` or `--vendor ios-xe`. LF and CRLF
 are accepted, including an unterminated final record. Exact duplicates are
 removed; siblings and covered more-specifics are retained. Output is numeric
 network order, then prefix length. The CLI rejects bare addresses, host bits,
 blank lines, comments, mixed families, and length-range operators. Empty or
 invalid input exits nonzero with no configuration on stdout. The input budget
-is 8 MiB and 100,000 records; the [Junos list limit](https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/statement/prefix-list-edit-policy-options.html)
-is 85,325 distinct entries. Names use the tool's deliberately conservative
+is 8 MiB and 100,000 records. The tool caps exact lists at 85,325 distinct entries
+for either renderer, based on the [Junos list limit](https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/statement/prefix-list-edit-policy-options.html).
+Names use the tool's deliberately conservative
 unquoted ASCII subset: `[A-Za-z][A-Za-z0-9_-]{0,62}`.
 
 ### Library
@@ -67,12 +94,19 @@ unquoted ASCII subset: `[A-Za-z][A-Za-z0-9_-]{0,62}`.
 import CIDR
 import PrefixListKit
 
-let name = try JunosPrefixListName("CUSTOMERS")
+let name = try PrefixListName("CUSTOMERS")
 let list = try ExactPrefixList<V4>(name: name, prefixes: [
     IPv4Network("192.0.2.0/25")!, IPv4Network("192.0.2.128/25")!,
 ])
 let matches = list.matches(IPv4Network("192.0.2.0/24")!)  // false
 let text = JunosPrefixListRenderer.render(list)
+
+// swift-cidr validates the operator and preserves the base and both lengths.
+let base = IPv4Network("192.0.2.0/24")!
+if let selector = base ^ (25...27) {
+    let selected = selector.contains(IPv4Network("192.0.2.128/25")!)  // true
+    let ios = RPSLRangeRenderer.iosXE(name: name, selector: selector)
+}
 ```
 
 Consumers importing `CIDR` should declare that product of `swift-cidr` directly.
@@ -82,7 +116,10 @@ misaligned *text* before it becomes a network. `V6` works identically.
 ### Verification
 
 Run `swift test --force-resolved-versions` for the offline library and CLI
-tests. With three built tools, run the optional real-pipe AS-LAB test:
+tests. The range parity tests interpret each emitted statement independently and
+check IPv4 and IPv6 match decisions against explicit expectations. They are
+offline tests of the supported syntax, not device qualification.
+With three built tools, run the optional real-pipe AS-LAB test:
 
 ```sh
 python3 -B scripts/test-as-lab-pipeline.py --asroutes-checkout ../asroutes \

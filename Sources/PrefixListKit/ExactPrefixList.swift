@@ -14,7 +14,7 @@
 import CIDR
 import Foundation
 
-/// Failures that prevent creation of a complete, nonempty Junos prefix list.
+/// Failures that prevent creation of a complete, nonempty prefix list.
 public enum PrefixListError: Error, Equatable, LocalizedError, CustomStringConvertible {
     case invalidName
     case emptyList
@@ -27,15 +27,15 @@ public enum PrefixListError: Error, Equatable, LocalizedError, CustomStringConve
         case .emptyList:
             "Expected at least one prefix; no configuration was generated."
         case .tooManyPrefixes(let limit):
-            "A Junos prefix list may contain at most \(limit) distinct prefixes."
+            "An exact list may contain at most \(limit) distinct prefixes."
         }
     }
 
     public var errorDescription: String? { description }
 }
 
-/// One safe, unquoted Junos configuration token, restricted to `[A-Za-z][A-Za-z0-9_-]{0,62}`.
-public struct JunosPrefixListName: Hashable, Sendable, CustomStringConvertible {
+/// A portable unquoted configuration token, restricted to `[A-Za-z][A-Za-z0-9_-]{0,62}`.
+public struct PrefixListName: Hashable, Sendable, CustomStringConvertible {
     public let value: String
 
     public init(_ value: String) throws {
@@ -53,17 +53,20 @@ public struct JunosPrefixListName: Hashable, Sendable, CustomStringConvertible {
     public var description: String { value }
 }
 
+/// Original spelling for callers constructing a named Junos list.
+public typealias JunosPrefixListName = PrefixListName
+
 /// A single-family set of exact route announcement identities. An entry does not match its subnets.
 public struct ExactPrefixList<Family: IPAddressFamily>: Sendable {
-    public let name: JunosPrefixListName
+    public let name: PrefixListName
     /// Unique canonical networks, ordered by network bits and then prefix length.
     public let prefixes: [IPNetwork<Family>]
 
-    /// Junos documents a maximum of 85,325 entries in one prefix list.
+    /// The library's shared exact-entry budget, taken from the Junos prefix-list limit.
     public static var maximumEntries: Int { 85_325 }
 
-    /// Rejects an empty list or more distinct entries than Junos can represent.
-    public init(name: JunosPrefixListName, prefixes: [IPNetwork<Family>]) throws {
+    /// Rejects an empty list or more distinct entries than the shared budget.
+    public init(name: PrefixListName, prefixes: [IPNetwork<Family>]) throws {
         guard !prefixes.isEmpty else { throw PrefixListError.emptyList }
         var entries = Set<IPNetwork<Family>>()
         entries.reserveCapacity(min(prefixes.count, Self.maximumEntries))

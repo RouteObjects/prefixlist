@@ -15,31 +15,37 @@ import ArgumentParser
 import Foundation
 import PrefixListKit
 
-enum Vendor: String, ExpressibleByArgument { case junos }
+enum Vendor: String, ExpressibleByArgument {
+    case junos
+    case iosXE = "ios-xe"
+}
 
 package struct PrefixListCommand: ParsableCommand {
     package static let configuration = CommandConfiguration(
         commandName: "prefixlist",
-        abstract: "Render a named Junos exact prefix list from CIDRs on standard input.",
-        discussion: "Supply one aligned IPv4 or IPv6 route prefix per line, all of one family. No aggregation.",
+        abstract: "Render a named Junos or Cisco IOS XE route match from standard input.",
+        discussion:
+            "By default, supply one aligned route prefix per line, all of one family, for exact matching. No aggregation.",
         version: "0.1.0-dev"
     )
 
-    @Option(help: "Configuration syntax (junos).")
+    @Option(help: "Configuration syntax: junos or ios-xe.")
     var vendor: Vendor
 
     @Option(help: "List name: 1–63 ASCII letters, digits, hyphens or underscores; start with a letter.")
     var name: String
 
+    @Flag(help: "Read exactly one aligned RPSL base^n-m selector from stdin instead of exact prefixes.")
+    var rpslRange = false
+
     package init() {}
 
     package mutating func run() throws {
-        let name = try JunosPrefixListName(name)
-        switch vendor {
-        case .junos:
-            let output = try PrefixInput.render(name: name) { try FileHandle.standardInput.read(upToCount: $0) }
-            // CHANGE: Emit nothing until every input record and the complete named list have been validated.
-            try FileHandle.standardOutput.write(contentsOf: Data(output.utf8))
+        let name = try PrefixListName(name)
+        let output = try PrefixInput.render(name: name, vendor: vendor, rpslRange: rpslRange) {
+            try FileHandle.standardInput.read(upToCount: $0)
         }
+        // CHANGE: Emit nothing until every input record and the complete named list have been validated.
+        try FileHandle.standardOutput.write(contentsOf: Data(output.utf8))
     }
 }
