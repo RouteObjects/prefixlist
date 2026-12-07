@@ -74,8 +74,54 @@ struct PrefixListCommandTests {
                 == "ipv6 prefix-list CUSTOMERS permit 2001:db8::/48\n")
     }
 
+    @Test func shorthandAndBoundedSelectorsProduceIdenticalBytes() throws {
+        for (base, length, width) in [
+            ("192.0.2.0/24", 24, 32), ("2001:db8::/48", 48, 128),
+            ("0.0.0.0/0", 0, 32), ("::/0", 0, 128),
+        ] {
+            for (suffix, bounded) in [
+                ("+", "\(length)-\(width)"), ("-", "\(length + 1)-\(width)"),
+                ("\(length)", "\(length)-\(length)"), ("\(length + 2)", "\(length + 2)-\(length + 2)"),
+                ("\(width)", "\(width)-\(width)"),
+            ] {
+                let input = [Data("\(base)^\(suffix)\n".utf8)]
+                for vendor in [Vendor.junos, .iosXE] {
+                    let actual = try render(input, vendor: vendor, range: true)
+                    let expected = try render([Data("\(base)^\(bounded)\n".utf8)], vendor: vendor, range: true)
+                    #expect(Data(actual.utf8) == Data(expected.utf8), "\(vendor): \(base)^\(suffix)")
+                    #expect(throws: (any Error).self) { try render(input, vendor: vendor) }
+                }
+            }
+        }
+    }
+
+    @Test func hostInclusiveIsExactAndHostExclusiveHasNoRule() throws {
+        for (base, width, keyword) in [("192.0.2.7/32", 32, "ip"), ("2001:db8::7/128", 128, "ipv6")] {
+            let inclusive = [Data("\(base)^+".utf8)]
+            #expect(
+                try render(inclusive, range: true)
+                    == "set policy-options route-filter-list CUSTOMERS \(base) exact\n")
+            #expect(
+                try render(inclusive, vendor: .iosXE, range: true)
+                    == "\(keyword) prefix-list CUSTOMERS permit \(base)\n")
+            for vendor in [Vendor.junos, .iosXE] {
+                do {
+                    _ = try render([Data("\(base)^-".utf8)], vendor: vendor, range: true)
+                    Issue.record("\(vendor) returned configuration for the empty selector \(base)^-")
+                } catch {
+                    #expect(
+                        String(describing: error).lowercased().contains(
+                            "no more-specific announcement exists below /\(width)"))
+                }
+            }
+        }
+    }
+
     @Test(arguments: [
-        "", "\n", "192.0.2.0/24", "192.0.2.0/24^25", "192.0.2.0/24^+", "192.0.2.0/24^-", "192.0.2.0/24^25-27^28-30",
+        "", "\n", "192.0.2.0/24", "192.0.2.0/24^", "192.0.2.0/24^25-27^28-30", "192.0.2.0/24^+^26",
+        "192.0.2.0/24^++", "192.0.2.0/24^--", "192.0.2.0/24^+25", "192.0.2.0/24^025", "192.0.2.0/24^٢٦",
+        "192.0.2.0/24^23", "192.0.2.0/24^33", "2001:db8::/48^129", "192.0.2.0/24^99999999999999999999",
+        "RS-CUSTOMERS^+", "2001:db8::1/48^-", "192.0.2.0/24^+\n192.0.2.0/24^-\n",
         "192.0.2.0/24^25-", "192.0.2.0/24^-27", "192.0.2.0/24^27-25", "192.0.2.0/24^23-27", "192.0.2.0/24^25-33",
         "192.0.2.1/24^25-27", "192.0.2.0^25-27", "192.0.2.0/24^025-27", "192.0.2.0/24^+25-27",
         "192.0.2.0/24^25-27 ", "192.0.2.0/24^25-٢٧", "192.0.2.0/24^25-99999999999999999999",

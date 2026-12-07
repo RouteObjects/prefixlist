@@ -1,6 +1,6 @@
 # prefixlist
 
-Render exact route announcements or one bounded RPSL prefix selector as named
+Render exact route announcements or one concrete RPSL prefix selector as named
 Junos or Cisco IOS XE configuration. The CLI reads stdin and writes configuration
 to stdout. The same renderers are available in the Swift library `PrefixListKit`.
 Neither component contacts a router.
@@ -33,10 +33,23 @@ list, or remove stale entries. Both vendors' commands are additive. The exact-se
 claim applies to the generated list, not to an existing device list after an
 unchecked merge. Review configuration and manage replacement separately.
 
-### One RPSL announcement-length range
+### Match announcements with one RPSL selector
 
-Use `--rpsl-range` with **one** aligned IPv4 or IPv6 base and two inclusive
-decimal bounds, `base^min-max`, on stdin. For example:
+Use `--rpsl-range` with **one** aligned IPv4 or IPv6 prefix and one caret
+operator on stdin. Only announcements inside the base network can match:
+
+| Input | Matching announcements |
+| --- | --- |
+| `192.0.2.0/24^+` | The /24 itself and every contained prefix through /32 |
+| `192.0.2.0/24^-` | Every contained /25 through /32, but not the /24 |
+| `192.0.2.0/24^26` | Only the four /26 prefixes inside this /24 |
+| `192.0.2.0/24^25-27` | All contained /25, /26 and /27 prefixes |
+
+For IPv6 the maximum length is /128. With a host base, `^+` selects that
+host route exactly. A host's `^-` selects nothing: the CLI reports an error
+on stderr, exits nonzero, and writes no configuration.
+
+To render the same selector for either vendor:
 
 ```sh
 printf '%s\n' '192.0.2.0/24^25-27' | prefixlist --vendor junos --name CUSTOMERS --rpsl-range
@@ -50,8 +63,10 @@ Both definitions select contained /25, /26 and /27 announcements. Neither
 selects the /24 itself, a contained /28, or an adjacent network's /26. Junos
 uses a **route-filter-list**, not the exact-mode prefix-list; reference the
 correct object in the consuming policy. IOS XE uses `ipv6 prefix-list` for IPv6.
-No matching subnets are enumerated. This mode does not accept multiple or mixed
-rules, `^+`, `^-`, `^n`, or symbolic set names.
+No matching subnets are enumerated. Use unpadded decimal lengths between
+the base length and the family maximum, with the shorter bound first.
+Chained operators, symbolic set names, and multiple input records are not supported.
+Use the default exact mode for bare CIDR entries.
 
 See [RPSL prefix ranges (RFC 2622 §2)](https://www.rfc-editor.org/rfc/rfc2622.html#section-2),
 [Junos named route filters](https://www.juniper.net/documentation/us/en/software/junos/routing-policy/topics/example/configuring-route-filter-lists-example.html),

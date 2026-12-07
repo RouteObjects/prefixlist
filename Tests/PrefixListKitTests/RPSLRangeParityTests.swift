@@ -55,6 +55,66 @@ struct RPSLRangeParityTests {
             [("192.0.2.6/31", false), ("192.0.2.7/32", true), ("192.0.2.6/32", false)])
     }
 
+    @Test func ipv4OperatorsMatchAllAnnouncementsUnderSlash29() throws {
+        try verifySmallTree(IPv4Network.self, RPSLRangeRenderer.iosXE, address: { "192.0.2.\($0)" })
+    }
+
+    @Test func ipv6OperatorsMatchAllAnnouncementsUnderSlash125() throws {
+        try verifySmallTree(IPv6Network.self, RPSLRangeRenderer.iosXE, address: { "2001:db8::\($0)" })
+    }
+
+    private func verifySmallTree<F: IPAddressFamily>(
+        _ type: IPNetwork<F>.Type, _ renderIOSXE: (PrefixListName, NetworkPrefixRange<F>) -> String,
+        address: (Int) -> String
+    ) throws {
+        let length = F.bitWidth - 3
+        let base = try #require(type.init("\(address(0))/\(length)"))
+        // CHANGE: These four levels are the entire eight-address fixture, not a traversal
+        // of the production selector. The expected decisions depend only on the fixture level.
+        let offsets = [[0], [0, 4], [0, 2, 4, 6], Array(0...7)]
+        let cases: [(NetworkPrefixRange<F>?, ClosedRange<Int>)] = [
+            (base^+, 0...3), (base^-, 1...3), (base ^ (length + 2), 2...2),
+            (base ^ length, 0...0), (base ^ F.bitWidth, 3...3), (base ^ ((length + 1)...(length + 2)), 1...2),
+        ]
+        for (result, levels) in cases {
+            let selector = try #require(result)
+            let bounded = base ^ ((length + levels.lowerBound)...(length + levels.upperBound))
+            let equivalent = try #require(bounded)
+            var decisions = [("\(address(0))/\(length - 1)", false)]  // covering announcement
+            for (depth, members) in offsets.enumerated() {
+                for offset in members {
+                    decisions.append(("\(address(offset))/\(length + depth)", levels.contains(depth)))
+                }
+                decisions.append(("\(address(8))/\(length + depth)", false))  // outside base at this length
+            }
+            try check(selector, renderIOSXE, decisions, equivalent: equivalent)
+        }
+    }
+
+    @Test func ipv4DefaultAndHostOperators() throws {
+        try verifyExtremes(IPv4Network.self, RPSLRangeRenderer.iosXE, "0.0.0.0/0", "192.0.2.7/32", "192.0.2.6/32")
+    }
+
+    @Test func ipv6DefaultAndHostOperators() throws {
+        try verifyExtremes(IPv6Network.self, RPSLRangeRenderer.iosXE, "::/0", "2001:db8::7/128", "2001:db8::6/128")
+    }
+
+    private func verifyExtremes<F: IPAddressFamily>(
+        _ type: IPNetwork<F>.Type, _ renderIOSXE: (PrefixListName, NetworkPrefixRange<F>) -> String,
+        _ rootText: String, _ hostText: String, _ neighborText: String
+    ) throws {
+        let root = try #require(type.init(rootText))
+        let host = try #require(type.init(hostText))
+        try check(root^+, renderIOSXE, [(rootText, true), (hostText, true)])
+        let exclusive = root^-
+        try check(#require(exclusive), renderIOSXE, [(rootText, false), (hostText, true)])
+        let onlyDefault = root ^ 0
+        try check(#require(onlyDefault), renderIOSXE, [(rootText, true), (hostText, false)])
+        try check(host^+, renderIOSXE, [(hostText, true), (neighborText, false), (rootText, false)])
+        let noDescendants = host^-
+        #expect(noDescendants == nil)
+    }
+
     private func verify<F: IPAddressFamily>(
         _ type: IPNetwork<F>.Type, _ renderIOSXE: (PrefixListName, NetworkPrefixRange<F>) -> String,
         _ base: String, _ lengths: ClosedRange<Int>, _ decisions: [(String, Bool)]
@@ -62,11 +122,24 @@ struct RPSLRangeParityTests {
         let network = try #require(type.init(base))
         let range = network ^ lengths
         let selector = try #require(range)
+        try check(selector, renderIOSXE, decisions)
+    }
+
+    private func check<F: IPAddressFamily>(
+        _ selector: NetworkPrefixRange<F>, _ renderIOSXE: (PrefixListName, NetworkPrefixRange<F>) -> String,
+        _ decisions: [(String, Bool)], equivalent: NetworkPrefixRange<F>? = nil
+    ) throws {
         let name = try PrefixListName("CUSTOMERS")
-        let junos = try RenderedRule<F>(junos: RPSLRangeRenderer.junos(name: name, selector: selector))
-        let iosXE = try RenderedRule<F>(iosXE: renderIOSXE(name, selector))
+        let junosText = RPSLRangeRenderer.junos(name: name, selector: selector)
+        let iosText = renderIOSXE(name, selector)
+        if let equivalent {
+            #expect(junosText == RPSLRangeRenderer.junos(name: name, selector: equivalent))
+            #expect(iosText == renderIOSXE(name, equivalent))
+        }
+        let junos = try RenderedRule<F>(junos: junosText)
+        let iosXE = try RenderedRule<F>(iosXE: iosText)
         for (text, expected) in decisions {
-            let announcement = try #require(type.init(text))
+            let announcement = try #require(IPNetwork<F>(text))
             #expect(selector.contains(announcement) == expected, "RPSL: \(text)")
             #expect(junos.matches(announcement) == expected, "Junos: \(text)")
             #expect(iosXE.matches(announcement) == expected, "IOS XE: \(text)")

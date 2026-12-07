@@ -38,7 +38,7 @@ enum PrefixInput {
             let text = String(decoding: line, as: UTF8.self)
             guard text.contains("/") else { throw ValidationError("stdin line \(records): expected a CIDR prefix.") }
             if rpslRange {
-                // CHANGE: Keep exact snapshots and bounded selectors separate; never treat the base as an exact entry.
+                // CHANGE: Keep exact snapshots and selectors separate; never treat the base as an exact entry.
                 guard records == 1 else { throw ValidationError("--rpsl-range accepts exactly one stdin record.") }
                 rangeOutput = try renderRange(text, name: name, vendor: vendor)
             } else if text.contains(":") {
@@ -69,7 +69,7 @@ enum PrefixInput {
         if !line.isEmpty { try finishLine() }
         if rpslRange {
             guard let rangeOutput else {
-                throw ValidationError("--rpsl-range requires one base^n-m selector on stdin.")
+                throw ValidationError("--rpsl-range requires one concrete RPSL prefix selector on stdin.")
             }
             return rangeOutput
         }
@@ -87,23 +87,12 @@ enum PrefixInput {
 
     private static func renderRange(_ text: String, name: PrefixListName, vendor: Vendor) throws -> String {
         let parts = text.split(separator: "^", omittingEmptySubsequences: false)
-        guard parts.count == 2 else { throw ValidationError("stdin line 1: expected base^n-m.") }
-        let bounds = parts[1].split(separator: "-", omittingEmptySubsequences: false)
-        func length(_ token: Substring) -> Int? {
-            guard let value = Int(token), String(value) == token else { return nil }
-            return value
-        }
-        // CHANGE: Check ordering before constructing ClosedRange; reversed untrusted operands must not trap.
-        guard bounds.count == 2, let lower = length(bounds[0]), let upper = length(bounds[1]), lower <= upper else {
-            throw ValidationError("stdin line 1: expected ordered decimal prefix lengths in base^n-m.")
+        guard parts.count == 2, parts[0].contains("/") else {
+            throw ValidationError("stdin line 1: expected an aligned CIDR followed by ^+, ^-, ^n, or ^n-m.")
         }
         func range<F: IPAddressFamily>(_: F.Type) throws -> NetworkPrefixRange<F> {
             let base: IPNetwork<F> = try aligned(String(parts[0]), line: 1)
-            guard let selector = base ^ (lower...upper) else {
-                throw ValidationError(
-                    "stdin line 1: range must lie between the base prefix length and the family maximum.")
-            }
-            return selector
+            return try selector(on: base, suffix: parts[1])
         }
         switch (vendor, parts[0].contains(":")) {
         case (.junos, false): return RPSLRangeRenderer.junos(name: name, selector: try range(V4.self))
@@ -111,6 +100,44 @@ enum PrefixInput {
         case (.iosXE, false): return RPSLRangeRenderer.iosXE(name: name, selector: try range(V4.self))
         case (.iosXE, true): return RPSLRangeRenderer.iosXE(name: name, selector: try range(V6.self))
         }
+    }
+
+    private static func selector<F: IPAddressFamily>(
+        on base: IPNetwork<F>, suffix: Substring
+    ) throws -> NetworkPrefixRange<F> {
+        // CHANGE: Parse only the operator spelling here; swift-cidr defines which announcements it selects.
+        switch suffix {
+        case "+": return base^+
+        case "-":
+            guard let range = base^- else {
+                throw ValidationError("stdin line 1: no more-specific announcement exists below /\(base.prefixLength).")
+            }
+            return range
+        default: break
+        }
+
+        func length(_ token: Substring) throws -> Int {
+            guard let n = PrefixLength<F>(String(token)) else {
+                throw ValidationError("stdin line 1: expected an unpadded decimal prefix length in 0...\(F.bitWidth).")
+            }
+            return n.intValue
+        }
+
+        let range: NetworkPrefixRange<F>?
+        if let dash = suffix.firstIndex(of: "-") {
+            let lower = try length(suffix[..<dash])
+            let upper = try length(suffix.suffix(from: suffix.index(after: dash)))
+            // CHANGE: Reject reversed bounds before constructing a Swift ClosedRange, which would trap.
+            guard lower <= upper else { throw ValidationError("stdin line 1: lower bound exceeds upper bound.") }
+            range = base ^ (lower...upper)
+        } else {
+            range = base ^ (try length(suffix))
+        }
+        guard let range else {
+            throw ValidationError(
+                "stdin line 1: selected length must not be shorter than the base /\(base.prefixLength).")
+        }
+        return range
     }
 
     private static func aligned<F: IPAddressFamily>(_ text: String, line: Int) throws -> IPNetwork<F> {

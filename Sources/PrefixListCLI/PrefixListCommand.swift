@@ -35,7 +35,7 @@ package struct PrefixListCommand: ParsableCommand {
     @Option(help: "List name: 1–63 ASCII letters, digits, hyphens or underscores; start with a letter.")
     var name: String
 
-    @Flag(help: "Read exactly one aligned RPSL base^n-m selector from stdin instead of exact prefixes.")
+    @Flag(help: "Read one aligned IPv4 or IPv6 prefix with ^+, ^-, ^n, or ^n-m from stdin instead of exact prefixes.")
     var rpslRange = false
 
     package init() {}
