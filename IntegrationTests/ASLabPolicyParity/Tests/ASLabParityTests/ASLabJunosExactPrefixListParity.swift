@@ -20,7 +20,7 @@ enum ParityFamily: CaseIterable { case ipv4, ipv6 }
 
 @Test("AS-LAB: Junos exact lists match only the registered announcements", arguments: ParityFamily.allCases)
 func asLabJunosExactPrefixListParity(_ family: ParityFamily) async throws {
-    try await withASLabPeer(ASLabSnapshot.load()) { port in
+    try await withLabPeer(LabSnapshot.load(.asLab)) { port in
         let session = IRRdSessionConfiguration(
             host: "127.0.0.1", port: port, sources: ["LABA"], connectTimeout: .seconds(3), queryTimeout: .seconds(5))
         let membership = try await IRRdASSetClient(configuration: session).resolveASSet(ASSetName("AS-LAB"))

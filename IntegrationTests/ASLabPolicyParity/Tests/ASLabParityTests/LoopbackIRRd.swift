@@ -15,7 +15,7 @@ import NIOCore
 import NIOPosix
 
 /// One ephemeral loopback listener per test case; no global endpoint or shared session state.
-func withASLabPeer(_ snapshot: ASLabSnapshot, _ body: (Int) async throws -> Void) async throws {
+func withLabPeer(_ snapshot: LabSnapshot, _ body: (Int) async throws -> Void) async throws {
     enum PeerError: Error { case missingPort }
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     do {
@@ -46,11 +46,11 @@ private final class PeerHandler: ChannelInboundHandler {
     typealias OutboundOut = ByteBuffer
 
     private enum Phase { case start, identify, discover, select, ready, finished }
-    private let snapshot: ASLabSnapshot
+    private let snapshot: LabSnapshot
     private var phase = Phase.start
     private var line: [UInt8] = []
 
-    init(_ snapshot: ASLabSnapshot) { self.snapshot = snapshot }
+    init(_ snapshot: LabSnapshot) { self.snapshot = snapshot }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         for byte in unwrapInboundIn(data).readableBytesView {
