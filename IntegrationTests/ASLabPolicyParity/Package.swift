@@ -21,7 +21,8 @@ let package = Package(
     dependencies: [
         // CHANGE: This test package consumes the local renderer. Neither shipping library depends on the other.
         .package(name: "prefixlist", path: "../.."),
-        .package(url: "https://github.com/RouteObjects/swift-irrd-client.git", exact: "0.2.0"),
+        // CHANGE: Route-set resolution is not in 0.2.0. Use the sibling client until the first supporting tag.
+        .package(path: "../../../swift-irrd-client"),
         .package(url: "https://github.com/RouteObjects/swift-cidr.git", .upToNextMinor(from: "0.11.0")),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.100.0"),
     ],

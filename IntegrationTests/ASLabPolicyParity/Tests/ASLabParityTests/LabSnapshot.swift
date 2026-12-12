@@ -14,13 +14,19 @@
 import Foundation
 
 // Fixture adapter for the single-source, single-line records in LABA.rpsl; not an RPSL parser.
-struct ASLabSnapshot: Sendable {
+struct LabSnapshot: Sendable {
+    enum Root: String {
+        case asLab = "AS-LAB"
+        case rsLab = "RS-LAB"
+    }
+
     private let replies: [String: String]
 
     func payload(for query: String) -> String? { replies[query] }
 
-    static func load() throws -> Self {
-        guard let file = Bundle.module.url(forResource: "LABA", withExtension: "rpsl", subdirectory: "Fixtures") else {
+    static func load(_ root: Root) throws -> Self {
+        let folder = root == .asLab ? "Fixtures" : "Fixtures/RS-LAB"
+        guard let file = Bundle.module.url(forResource: "LABA", withExtension: "rpsl", subdirectory: folder) else {
             throw FixtureError.missingResource
         }
         let source = try String(contentsOf: file, encoding: .utf8)
@@ -36,9 +42,13 @@ struct ASLabSnapshot: Sendable {
                 fields[String(pair[0])] = pair[1].trimmingCharacters(in: .whitespaces)
             }
             guard fields["source"] == "LABA" else { throw FixtureError.malformedRecord(record) }
-            if let name = fields["as-set"], let members = fields["members"] {
+            if let name = fields["as-set"] ?? fields["route-set"], let members = fields["members"] {
                 guard sets[name] == nil else { throw FixtureError.malformedRecord(record) }
-                sets[name] = members.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                // CHANGE: Expand both member fields from the seed, never the expected selector tables.
+                let all = [members, fields["mp-members"]].compactMap { $0 }
+                sets[name] = all.flatMap { $0.components(separatedBy: ",") }.map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
             } else if let asn = fields["aut-num"] {
                 asns.insert(asn)
             } else if let origin = fields["origin"], let prefix = fields["route"] {
@@ -51,14 +61,14 @@ struct ASLabSnapshot: Sendable {
         }
 
         func expand(_ member: String, ancestors: Set<String>) throws -> [String] {
-            if asns.contains(member) { return [member] }
+            if asns.contains(member) || (root == .rsLab && member.contains("/")) { return [member] }
             guard let children = sets[member], !ancestors.contains(member) else {
                 throw FixtureError.unknownOrCyclicMember(member)
             }
             // CHANGE: Keep duplicate paths: the public membership client, not this peer, normalizes the reply.
             return try children.flatMap { try expand($0, ancestors: ancestors.union([member])) }
         }
-        tokens["!iAS-LAB,1"] = try expand("AS-LAB", ancestors: [])
+        tokens["!i\(root.rawValue),1"] = try expand(root.rawValue, ancestors: [])
         return Self(replies: tokens.mapValues { $0.joined(separator: " ") })
     }
 
