@@ -35,7 +35,7 @@ package struct PrefixListCommand: ParsableCommand {
     @Option(help: "List name: 1–63 ASCII letters, digits, hyphens or underscores; start with a letter.")
     var name: String
 
-    @Flag(help: "Match any input selector: one aligned prefix with ^+, ^-, ^n, or ^n-m per line, all of one family.")
+    @Flag(help: "Match any selector, one per line, all of one family. Use an exact CIDR or append ^+, ^-, ^n, or ^n-m.")
     var rpslRange = false
 
     package init() {}

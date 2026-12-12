@@ -74,6 +74,46 @@ struct PrefixListCommandTests {
                 == "ipv6 prefix-list CUSTOMERS permit 2001:db8::/48\n")
     }
 
+    @Test func bareSelectorsMatchOnlyTheirOwnLengthAndDeduplicate() throws {
+        for (base, length, keyword) in [
+            ("198.51.100.0/25", 25, "ip"), ("2001:db8:10::/48", 48, "ipv6"),
+            ("0.0.0.0/0", 0, "ip"), ("::/0", 0, "ipv6"),
+            ("192.0.2.7/32", 32, "ip"), ("2001:db8::7/128", 128, "ipv6"),
+        ] {
+            let duplicate = "\(base)^\(length)\r\n\(base)\n\(base)^\(length)-\(length)"
+            for (vendor, expected) in [
+                (Vendor.junos, "set policy-options route-filter-list CUSTOMERS \(base) exact\n"),
+                (.iosXE, "\(keyword) prefix-list CUSTOMERS permit \(base)\n"),
+            ] {
+                #expect(try render([Data(base.utf8)], vendor: vendor, range: true) == expected)
+                #expect(try render(duplicate.utf8.map { Data([$0]) }, vendor: vendor, range: true) == expected)
+            }
+        }
+    }
+
+    @Test func bareChildInheritsOnlyContiguousParentLengthsOnJunos() throws {
+        for (parent, child, length, keyword) in [
+            ("192.0.2.0/24", "192.0.2.0/25", 25, "ip"),
+            ("2001:db8::/48", "2001:db8::/49", 49, "ipv6"),
+        ] {
+            let input = [Data("\(child)\n\(parent)^\(length + 1)\n".utf8)]
+            let junos = "set policy-options route-filter-list CUSTOMERS "
+            let ios = "\(keyword) prefix-list CUSTOMERS permit "
+            #expect(
+                try render(input, range: true)
+                    == "\(junos)\(parent) prefix-length-range /\(length + 1)-/\(length + 1)\n"
+                    + "\(junos)\(child) prefix-length-range /\(length)-/\(length + 1)\n")
+            #expect(
+                try render(input, vendor: .iosXE, range: true)
+                    == "\(ios)\(parent) ge \(length + 1) le \(length + 1)\n\(ios)\(child)\n")
+            let gap = [Data("\(parent)^\(length + 2)\n\(child)\n".utf8)]
+            #expect(throws: (any Error).self) { try render(gap, range: true) }
+            #expect(
+                try render(gap, vendor: .iosXE, range: true)
+                    == "\(ios)\(parent) ge \(length + 2) le \(length + 2)\n\(ios)\(child)\n")
+        }
+    }
+
     @Test func rangeBatchCombinesOverlapsAfterReadingAllRecords() throws {
         for (parent, child, length, keyword) in [
             ("192.0.2.0/24", "192.0.2.0/25", 24, "ip"),
@@ -119,7 +159,9 @@ struct PrefixListCommandTests {
             ("192.0.2.0/24^+\n2001:db8::/48^+", "stdin line 2: mixed address families"),
             ("2001:db8::/48^+\n192.0.2.0/24^+", "stdin line 2: mixed address families"),
             ("192.0.2.0/24^+\n192.0.2.1/24^+", "stdin line 2: expected an aligned"),
-            ("192.0.2.0/24^+\n192.0.2.0/24", "stdin line 2: expected an aligned"),
+            ("192.0.2.0/24^+\n192.0.2.1/24", "stdin line 2: expected an aligned"),
+            ("2001:db8::/48\n2001:db8::1/48", "stdin line 2: expected an aligned"),
+            ("192.0.2.0/24\n2001:db8::/48^+", "stdin line 2: mixed address families"),
         ] {
             for vendor in [Vendor.junos, .iosXE] {
                 do {
@@ -176,7 +218,8 @@ struct PrefixListCommandTests {
     }
 
     @Test(arguments: [
-        "", "\n", "192.0.2.0/24", "192.0.2.0/24^", "192.0.2.0/24^25-27^28-30", "192.0.2.0/24^+^26",
+        "", "\n", "192.0.2.0", "2001:db8::", "192.0.2.1/24", "2001:db8::1/48", "192.0.2.0/024",
+        "192.0.2.0/24^", "192.0.2.0/24^25-27^28-30", "192.0.2.0/24^+^26",
         "192.0.2.0/24^++", "192.0.2.0/24^--", "192.0.2.0/24^+25", "192.0.2.0/24^025", "192.0.2.0/24^٢٦",
         "192.0.2.0/24^23", "192.0.2.0/24^33", "2001:db8::/48^129", "192.0.2.0/24^99999999999999999999",
         "RS-CUSTOMERS^+", "2001:db8::1/48^-",

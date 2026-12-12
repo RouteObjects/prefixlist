@@ -38,10 +38,11 @@ unchecked merge. Review configuration and manage replacement separately.
 Use `--rpsl-range` with **one selector per line**, all IPv4 or all IPv6.
 An announcement matches if **any** selector contains that announcement.
 Input order and duplicates do not change the output. Each selector consists of
-an aligned base prefix and one caret operator:
+an aligned base prefix and an optional caret operator:
 
 | Input | Matching announcements |
 | --- | --- |
+| `192.0.2.0/24` | Only the /24 itself, equivalent to `192.0.2.0/24^24` |
 | `192.0.2.0/24^+` | The /24 itself and every contained prefix through /32 |
 | `192.0.2.0/24^-` | Every contained /25 through /32, but not the /24 |
 | `192.0.2.0/24^26` | Only the four /26 prefixes inside this /24 |
@@ -68,7 +69,11 @@ correct object in the consuming policy. IOS XE uses `ipv6 prefix-list` for IPv6.
 No matching subnets are enumerated. Use unpadded decimal lengths between
 the base length and the family maximum, with the shorter bound first.
 Chained operators and symbolic set names are not supported.
-Use the default exact mode for bare CIDR entries.
+
+Bare CIDRs and caret expressions can appear together. A standalone bare
+prefix renders as `exact` on Junos and as a permit entry without `ge` or `le`
+on IOS XE. Even if every line is bare, `--rpsl-range` produces a Junos
+`route-filter-list`. Omit the flag for a Junos `prefix-list`.
 
 #### Overlapping selectors
 
@@ -103,7 +108,7 @@ and [IPv6](https://www.cisco.com/c/en/us/td/docs/ios-xml/ios/ipv6/command/ipv6-x
 
 ### Use with the IRR tools
 
-With the three executables on your path, use `irrresolve` 0.1.0 or later
+For an **AS-set**, use `irrresolve` 0.1.0 or later
 and a build of `asroutes` with the `--stdin` flag (introduced for 0.4.0):
 
 ```bash
@@ -118,6 +123,20 @@ give both lookup tools identical host, port, and sources. Their raw output
 projects registry objects to bare prefixes; it is neither proof of live BGP
 announcements nor an authorization decision. No registry lookup is performed
 by `prefixlist`. Do not insert `cidrmerge` in this exact-announcement pipeline.
+
+For a **route-set**, use a build of `irrresolve` with the `route-set` subcommand.
+Its raw output already contains exact prefixes and length selectors. Pipe it
+directly into `prefixlist --rpsl-range`, one address family at a time:
+
+```bash
+set -o pipefail
+irrresolve route-set -4 RS-CUSTOMERS |
+  prefixlist --vendor junos --name CUSTOMERS4 --rpsl-range
+irrresolve route-set -6 RS-CUSTOMERS |
+  prefixlist --vendor ios-xe --name CUSTOMERS6 --rpsl-range
+```
+
+### Default exact mode
 
 Default (exact) input is one aligned CIDR per line, all from one address family.
 Choose `--vendor junos` or `--vendor ios-xe`. LF and CRLF
@@ -181,5 +200,17 @@ on a Junos device. Sibling checkouts are unnecessary for normal builds and tests
 
 To exercise the same cases using only Swift library calls, run the separate
 [AS-LAB in-process parity consumer](IntegrationTests/ASLabPolicyParity/README.md).
+
+For RS-LAB, build the two release binaries and run:
+
+```sh
+python3 -B scripts/test-rs-lab-pipeline.py --fixture ../irrresolve/Tests/Fixtures/RS-LAB \
+  ../irrresolve/.build/release/irrresolve .build/release/prefixlist
+```
+
+This test serves RS-LAB over loopback and pipes `irrresolve route-set` directly
+into `prefixlist --rpsl-range`. It checks each vendor's generated configuration
+against 12 expected matches and 14 non-matches per family (104 checks in all).
+It requires neither a public IRRd server nor a router.
 
 Apache License 2.0; see [LICENSE](LICENSE).

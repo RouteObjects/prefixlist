@@ -107,22 +107,11 @@ enum PrefixInput {
 
     private static func parseSelector<F: IPAddressFamily>(_ text: String, line: Int) throws -> NetworkPrefixRange<F> {
         let parts = text.split(separator: "^", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0].contains("/") else {
-            throw ValidationError("stdin line \(line): expected an aligned CIDR followed by ^+, ^-, ^n, or ^n-m.")
+        guard (1...2).contains(parts.count), parts[0].contains("/") else {
+            throw ValidationError(
+                "stdin line \(line): expected an aligned CIDR optionally followed by ^+, ^-, ^n, or ^n-m.")
         }
         let base: IPNetwork<F> = try aligned(String(parts[0]), line: line)
-        let suffix = parts[1]
-        // CHANGE: Parse only the operator spelling here; swift-cidr defines which announcements it selects.
-        switch suffix {
-        case "+": return base^+
-        case "-":
-            guard let range = base^- else {
-                throw ValidationError(
-                    "stdin line \(line): no more-specific announcement exists below /\(base.prefixLength).")
-            }
-            return range
-        default: break
-        }
 
         func length(_ token: Substring) throws -> Int {
             guard let n = PrefixLength<F>(String(token)) else {
@@ -133,14 +122,30 @@ enum PrefixInput {
         }
 
         let range: NetworkPrefixRange<F>?
-        if let dash = suffix.firstIndex(of: "-") {
-            let lower = try length(suffix[..<dash])
-            let upper = try length(suffix.suffix(from: suffix.index(after: dash)))
-            // CHANGE: Reject reversed bounds before constructing a Swift ClosedRange, which would trap.
-            guard lower <= upper else { throw ValidationError("stdin line \(line): lower bound exceeds upper bound.") }
-            range = base ^ (lower...upper)
-        } else {
-            range = base ^ (try length(suffix))
+        switch parts.dropFirst().first {
+        case nil:
+            // CHANGE: irrresolve emits bare CIDRs for exact matches. Use the base's own
+            // length in the same union as caret selectors. A trailing caret is not bare.
+            range = base.exactly(base.prefixLength.intValue)
+        case "+": return base^+
+        case "-":
+            guard let descendants = base^- else {
+                throw ValidationError(
+                    "stdin line \(line): no more-specific announcement exists below /\(base.prefixLength).")
+            }
+            return descendants
+        case .some(let suffix):
+            if let dash = suffix.firstIndex(of: "-") {
+                let lower = try length(suffix[..<dash])
+                let upper = try length(suffix.suffix(from: suffix.index(after: dash)))
+                // CHANGE: Reject reversed bounds before constructing a Swift ClosedRange, which would trap.
+                guard lower <= upper else {
+                    throw ValidationError("stdin line \(line): lower bound exceeds upper bound.")
+                }
+                range = base ^ (lower...upper)
+            } else {
+                range = base ^ (try length(suffix))
+            }
         }
         guard let range else {
             throw ValidationError(
