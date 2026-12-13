@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prefixlist-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    # Both native runners use the same Swift 6.2.4 Jammy multi-architecture image.
+    container:
+      image: swift:6.2.4-jammy@sha256:af5d222ef7e25779bfc52b078c1e92b2e0c4e1ab29d24ace4533e25f8c3ec8c8
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check build environment
+        run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          swift --version
+          test "$(uname -m)" = "${{ matrix.arch }}"
+
+      - name: Check Swift formatting
+        if: matrix.arch == 'x86_64'
+        run: >-
+          swift format lint --strict --recursive --configuration .swift-format.json
+          Package.swift Sources Tests
+          IntegrationTests/ASLabPolicyParity/Package.swift IntegrationTests/ASLabPolicyParity/Tests
+
+      - name: Build and test with pinned dependencies
+        run: |
+          swift build --force-resolved-versions --product prefixlist
+          swift test --force-resolved-versions
+
+      - name: Build release executable
+        run: swift build --force-resolved-versions -c release --product prefixlist
+
+      # CHANGE: Check the shipped binary without a registry, router or sibling repository.
+      - name: Verify release metadata and rendered configuration
+        shell: bash
+        run: |
+          cli=.build/release/prefixlist
+          "$cli" --help >/dev/null
+          version=$("$cli" --version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -f "Documentation/ReleaseNotes/$version.md"
+          printf '%s\n' 192.0.2.128/25 192.0.2.0/25 192.0.2.0/25 |
+            "$cli" --vendor junos --name CUSTOMERS |
+            diff -u <(printf '%s\n' \
+              'set policy-options prefix-list CUSTOMERS 192.0.2.0/25' \
+              'set policy-options prefix-list CUSTOMERS 192.0.2.128/25') -
+          printf '%s\n' '2001:db8::/48^50-51' |
+            "$cli" --vendor ios-xe --name CUSTOMERS6 --rpsl-range |
+            diff -u <(printf '%s\n' 'ipv6 prefix-list CUSTOMERS6 permit 2001:db8::/48 ge 50 le 51') -
+
+      # CHANGE: Only the in-process test package depends on IRRdClient.
+      - name: Test AS-LAB and RS-LAB through the public Swift libraries
+        run: swift test --package-path IntegrationTests/ASLabPolicyParity --force-resolved-versions
+
+      - name: Check dependency pins
+        run: git diff --exit-code -- Package.resolved IntegrationTests/ASLabPolicyParity/Package.resolved
