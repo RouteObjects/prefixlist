@@ -5,11 +5,16 @@ Junos or Cisco IOS XE configuration. The CLI reads stdin and writes configuratio
 to stdout. The same renderers are available in the Swift library `PrefixListKit`.
 Neither component contacts a router.
 
-Build with Swift 6.2 or later. The CLI is intended for macOS and Linux;
-the package also exposes its reusable library to iOS 18+ projects.
+[0.1.0 release notes](Documentation/ReleaseNotes/0.1.0.md)
+
+## Build and run
+
+Use Swift 6.2 or later on macOS 15+ or Linux. The library also targets iOS 18+.
 
 ```sh
-swift build -c release --product prefixlist
+swift build --force-resolved-versions -c release --product prefixlist
+.build/release/prefixlist --version  # 0.1.0
+.build/release/prefixlist --help
 printf '%s\n' 192.0.2.0/25 192.0.2.128/25 |
   .build/release/prefixlist --vendor junos --name CUSTOMERS
 ```
@@ -19,7 +24,9 @@ set policy-options prefix-list CUSTOMERS 192.0.2.0/25
 set policy-options prefix-list CUSTOMERS 192.0.2.128/25
 ```
 
-### Why there is no aggregation
+The remaining examples assume `prefixlist` is on your `PATH`.
+
+## Why there is no aggregation
 
 A Junos routing policy using `from prefix-list CUSTOMERS` tests **both network
 bits and prefix length**. Either listed /25 matches. The covering `192.0.2.0/24`
@@ -33,7 +40,7 @@ list, or remove stale entries. Both vendors' commands are additive. The exact-se
 claim applies to the generated list, not to an existing device list after an
 unchecked merge. Review configuration and manage replacement separately.
 
-### Match announcements with RPSL selectors
+## Match announcements with RPSL selectors
 
 Use `--rpsl-range` with **one selector per line**, all IPv4 or all IPv6.
 An announcement matches if **any** selector contains that announcement.
@@ -75,7 +82,7 @@ prefix renders as `exact` on Junos and as a permit entry without `ge` or `le`
 on IOS XE. Even if every line is bare, `--rpsl-range` produces a Junos
 `route-filter-list`. Omit the flag for a Junos `prefix-list`.
 
-#### Overlapping selectors
+### Overlapping selectors
 
 ```sh
 printf '%s\n' '192.0.2.0/24^26-27' '192.0.2.0/25^28' |
@@ -106,10 +113,12 @@ See [RPSL prefix ranges (RFC 2622 §2)](https://www.rfc-editor.org/rfc/rfc2622.h
 and the IOS XE [IPv4](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9200/software/release/26-x/command_reference/b_26x_9200_cr/ip_routing_commands.html)
 and [IPv6](https://www.cisco.com/c/en/us/td/docs/ios-xml/ios/ipv6/command/ipv6-xe-3se-3850-cr-book.pdf#page=108) command references.
 
-### Use with the IRR tools
+## Use with the IRR tools
 
-For an **AS-set**, use `irrresolve` 0.1.0 or later
-and a build of `asroutes` with the `--stdin` flag (introduced for 0.4.0):
+These optional pipelines require access to `irrresolve`. Check the exit status
+of the whole pipeline before using the generated configuration.
+
+For an **AS-set**, use `irrresolve` 0.1.0 or later and `asroutes` 0.4.0 or later:
 
 ```bash
 set -o pipefail
@@ -124,7 +133,7 @@ projects registry objects to bare prefixes; it is neither proof of live BGP
 announcements nor an authorization decision. No registry lookup is performed
 by `prefixlist`. Do not insert `cidrmerge` in this exact-announcement pipeline.
 
-For a **route-set**, use a build of `irrresolve` with the `route-set` subcommand.
+For a **route-set**, use `irrresolve` 0.2.0 or later.
 Its raw output already contains exact prefixes and length selectors. Pipe it
 directly into `prefixlist --rpsl-range`, one address family at a time:
 
@@ -136,7 +145,7 @@ irrresolve route-set -6 RS-CUSTOMERS |
   prefixlist --vendor ios-xe --name CUSTOMERS6 --rpsl-range
 ```
 
-### Default exact mode
+## Default exact mode
 
 Default (exact) input is one aligned CIDR per line, all from one address family.
 Choose `--vendor junos` or `--vendor ios-xe`. LF and CRLF
@@ -150,7 +159,10 @@ for either renderer, based on the [Junos list limit](https://www.juniper.net/doc
 Names use the tool's deliberately conservative
 unquoted ASCII subset: `[A-Za-z][A-Za-z0-9_-]{0,62}`.
 
-### Library
+## Library
+
+Declare the `PrefixListKit` product from `prefixlist` and the `CIDR` product
+from `swift-cidr` 0.11.x directly in your SwiftPM target.
 
 ```swift
 import CIDR
@@ -168,23 +180,35 @@ let base = IPv4Network("192.0.2.0/24")!
 let child = IPv4Network("192.0.2.0/25")!
 if let broader = base ^ (26...27), let narrower = child ^ 28 {
     let ranges = try RPSLSelectorList(name: name, selectors: [broader, narrower])
-    let selected = ranges.matches(IPv4Network("192.0.2.16/28")!)  // true
-    let junos = try RPSLRangeRenderer.junos(ranges)
-    let ios = try RPSLRangeRenderer.iosXE(ranges)
+    assert(ranges.matches(IPv4Network("192.0.2.16/28")!))
+    print(try RPSLRangeRenderer.junos(ranges), terminator: "")
+    print(try RPSLRangeRenderer.iosXE(ranges), terminator: "")
 }
 ```
 
-Consumers importing `CIDR` should declare that product of `swift-cidr` directly.
 `IPNetwork` values are already canonical; the CLI additionally rejects
 misaligned *text* before it becomes a network. `V6` works identically.
 
-### Verification
+## Verification
 
-Run `swift test --force-resolved-versions` for the offline library and CLI
-tests. The range parity tests evaluate the emitted Junos and IOS XE lists
+Run the library, CLI and in-process parity tests from this checkout:
+
+```sh
+swift test --force-resolved-versions
+swift test --package-path IntegrationTests/ASLabPolicyParity --force-resolved-versions
+```
+
+The range parity tests evaluate the emitted Junos and IOS XE lists
 under their separate lookup rules, checking IPv4 and IPv6 announcements against
 the selector union and explicit expectations. They are
 offline tests of the supported syntax, not device qualification.
+
+The [in-process parity consumer](IntegrationTests/ASLabPolicyParity/README.md)
+uses the released `swift-irrd-client` 0.3.0 with AS-LAB and RS-LAB fixtures.
+No sibling checkout is needed for either test command.
+
+### Optional CLI pipelines
+
 With three built tools, run the optional real-pipe AS-LAB test:
 
 ```sh
@@ -196,10 +220,7 @@ python3 -B scripts/test-as-lab-pipeline.py --asroutes-checkout ../asroutes \
 It uses a scripted loopback IRRd peer, compares the emitted Junos commands
 byte for byte, and checks exact announcement membership independently for
 both address families. It does **not** load, commit, or evaluate configuration
-on a Junos device. Sibling checkouts are unnecessary for normal builds and tests.
-
-To exercise the same cases using only Swift library calls, run the separate
-[AS-LAB in-process parity consumer](IntegrationTests/ASLabPolicyParity/README.md).
+on a Junos device.
 
 For RS-LAB, build the two release binaries and run:
 
@@ -212,5 +233,7 @@ This test serves RS-LAB over loopback and pipes `irrresolve route-set` directly
 into `prefixlist --rpsl-range`. It checks each vendor's generated configuration
 against 12 expected matches and 14 non-matches per family (104 checks in all).
 It requires neither a public IRRd server nor a router.
+
+## License
 
 Apache License 2.0; see [LICENSE](LICENSE).

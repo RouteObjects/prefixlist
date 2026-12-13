@@ -26,7 +26,7 @@ package struct PrefixListCommand: ParsableCommand {
         abstract: "Render a named Junos or Cisco IOS XE route match from standard input.",
         discussion:
             "By default, supply one aligned route prefix per line, all of one family, for exact matching. No aggregation.",
-        version: "0.1.0-dev"
+        version: "0.1.0"
     )
 
     @Option(help: "Configuration syntax: junos or ios-xe.")

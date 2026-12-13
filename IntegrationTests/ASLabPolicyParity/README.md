@@ -4,9 +4,9 @@ This test-only Swift package composes the public APIs of `IRRdClient` and
 `PrefixListKit` without running either CLI. It has its own dependency graph
 and lockfile; the shipping renderer does not import a registry client.
 
-Use Swift 6.2 or later with a sibling `../swift-irrd-client` checkout at
-`21c701b` relative to the `prefixlist` root. The released client 0.2.0
-does not include route-set resolution. From the `prefixlist` root, run:
+Use Swift 6.2 or later. The test package uses the renderer in this checkout
+and the published [`swift-irrd-client` 0.3.0](https://github.com/RouteObjects/swift-irrd-client/tree/0.3.0).
+No sibling checkouts are needed. From the `prefixlist` root, run:
 
 ```sh
 swift test --package-path IntegrationTests/ASLabPolicyParity --force-resolved-versions
@@ -35,7 +35,7 @@ both steps where information can be lost:
 | IPv4 | `192.0.2.0/25`, `192.0.2.128/25` | `192.0.2.0/24`, `192.0.2.0/26` |
 | IPv6 | `2001:db8::/48`, `2001:db8:1::/48` | `2001:db8::/47`, `2001:db8::/49` |
 
-The [AS-LAB seed at swift-irrd-client 0.2.0](https://github.com/RouteObjects/swift-irrd-client/blob/0.2.0/Tests/Fixtures/AS-LAB/LABA.rpsl)
+The [AS-LAB seed at swift-irrd-client 0.3.0](https://github.com/RouteObjects/swift-irrd-client/blob/0.3.0/Tests/Fixtures/AS-LAB/LABA.rpsl)
 is unmodified (SHA-256 `df3fafe6b71a9c1bbba787d79dd629e2c353b5709c2eaed5eaceb10c62dd7841`).
 
 ## RS-LAB: exact and bounded selectors
@@ -51,9 +51,10 @@ let iosXE = try RPSLRangeRenderer.iosXE(list)
 ```
 
 The [RS-LAB snapshot and expected JSON tables](Tests/ASLabParityTests/Fixtures/RS-LAB)
-are verbatim copies from `swift-irrd-client` at `21c701b`. In each family the
-test checks six distinct selectors, then compares 12 matching and 14 excluded
-announcements against the typed list and both rendered configurations.
+match the [0.3.0 fixture](https://github.com/RouteObjects/swift-irrd-client/tree/0.3.0/Tests/Fixtures/RS-LAB).
+For each family, the test checks six distinct selectors. It compares 12
+matching and 14 excluded announcements against the typed list and both
+rendered configurations.
 That is 52 typed decisions and 104 vendor decisions. The test interpreter
 selects the longest containing Junos base before checking its length range;
 on IOS XE any matching permit entry suffices. This catches a child that
