@@ -10,6 +10,8 @@ Neither component contacts a router.
 ## Build and run
 
 Use Swift 6.2 or later on macOS 15+ or Linux. The library also targets iOS 18+.
+Build the [0.1.0 source release](https://github.com/RouteObjects/prefixlist/releases/tag/0.1.0)
+from the tag in a standalone checkout:
 
 ```sh
 swift build --force-resolved-versions -c release --product prefixlist
@@ -115,8 +117,8 @@ and [IPv6](https://www.cisco.com/c/en/us/td/docs/ios-xml/ios/ipv6/command/ipv6-x
 
 ## Use with the IRR tools
 
-These optional pipelines require access to `irrresolve`. Check the exit status
-of the whole pipeline before using the generated configuration.
+Put the optional tools on your `PATH`. Check the exit status of the whole
+pipeline before using the generated configuration.
 
 For an **AS-set**, use `irrresolve` 0.1.0 or later and `asroutes` 0.4.0 or later:
 
@@ -207,6 +209,23 @@ The [in-process parity consumer](IntegrationTests/ASLabPolicyParity/README.md)
 uses the released `swift-irrd-client` 0.3.0 with AS-LAB and RS-LAB fixtures.
 No sibling checkout is needed for either test command.
 
+### Native Junos validation
+
+On 17 December 2026 an isolated **vJunos-router 26.2R1.7** imported real
+iBGP announcements from FRRouting 10.3.1. The harness attached the generated
+definitions to separate policies with a final reject. All **60 decisions**
+matched the synthetic fixtures.
+
+| Definition | IPv4 accepted / rejected | IPv6 accepted / rejected |
+| --- | ---: | ---: |
+| AS-LAB exact prefix-list | 2 / 2 | 2 / 2 |
+| RS-LAB route-filter-list | 12 / 14 | 12 / 14 |
+
+For example, `192.0.2.0/26` was rejected by the exact list of two /25s,
+but accepted under `192.0.2.0/24^26-27`. The case counts above use each
+fixture's own inputs. This test used frozen inputs, not a live registry.
+It does not qualify IOS XE, other Junos versions, or device capacity.
+
 ### Optional CLI pipelines
 
 With three built tools, run the optional real-pipe AS-LAB test:
@@ -234,6 +253,17 @@ into `prefixlist --rpsl-range`. It checks each vendor's generated configuration
 against 12 expected matches and 14 non-matches per family (104 checks in all).
 It requires neither a public IRRd server nor a router.
 
+## RouteObjects ecosystem
+
+Other tools and libraries in the **Swift for Network Infrastructure** toolkit:
+
+- [swift-cidr](https://github.com/RouteObjects/swift-cidr) — Typed IP networks, prefix ranges and ASNs.
+- [swift-irrd-client](https://github.com/RouteObjects/swift-irrd-client) — The Swift library for IRRd queries.
+- [irrresolve](https://github.com/RouteObjects/irrresolve) — Recursive AS-set and route-set lookups.
+- [asroutes](https://github.com/RouteObjects/asroutes) — Direct IPv4 or IPv6 origin-route lookups.
+- [aspathfilter](https://github.com/RouteObjects/aspathfilter) — Terminal-AS matches for ordered paths.
+
 ## License
 
-Apache License 2.0; see [LICENSE](LICENSE).
+Apache License 2.0; see [LICENSE](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.txt)
+for dependency attribution and [SECURITY.md](SECURITY.md) for private reporting.
